@@ -1,19 +1,12 @@
-import asyncio
 import re
-import time
-from datetime import datetime
 from html import unescape
 from urllib.parse import unquote
 
-import aiohttp
-import requests
 from bs4 import BeautifulSoup
-from pydantic import ValidationError
 
-from book import Book
-from scraper import AbstractBookScraper
+from scraper import ScraperError
+from stores.shopifybooks import MappedShopifyBookStore
 
-PRODUCTS_API = "https://www.meccabooks.com/collections/all/products.json"
 BOOK_PRODUCT_TYPES = {
     "Book",
     "Hardcover",
@@ -31,15 +24,16 @@ ABOUT_AUTHOR_NAME_RE = re.compile(
 )
 
 
-class MeccaBooks(AbstractBookScraper):
+class MeccaBooks(MappedShopifyBookStore):
+    token_env = "SHOPIFY_MECCABOOKS_TOKEN"
+    tag_fallback_collections = ("books",)
+
     def __init__(self):
         super().__init__(
             "https://www.meccabooks.com/",
             "Mecca Books",
             convert_rate=1,
         )
-        self.batch_size = 5
-        self.batch_delay = 0.5
 
     def is_product_url(self, url: str) -> bool:
         return "/products/" in url and not url.endswith(".json")
@@ -47,54 +41,10 @@ class MeccaBooks(AbstractBookScraper):
     def _is_book_product(self, product: dict) -> bool:
         if product.get("product_type") in BOOK_PRODUCT_TYPES:
             return True
-        tags = product.get("tags") or []
-        return any(tag == "cat:books" or tag.startswith("cat:books") for tag in tags)
-
-    def _parse_shopify_datetime(self, value: str | None) -> datetime | None:
-        if not value:
-            return None
-        try:
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if dt.tzinfo:
-                dt = dt.replace(tzinfo=None)
-            return dt
-        except ValueError:
-            return None
-
-    def _collect_products(self, last_crawl_success: datetime | None) -> list[dict]:
-        products: list[dict] = []
-        page = 1
-        last_success = last_crawl_success
-        if last_success and getattr(last_success, "tzinfo", None):
-            last_success = last_success.replace(tzinfo=None)
-
-        while True:
-            response = requests.get(
-                PRODUCTS_API,
-                params={"limit": 250, "page": page},
-                headers=self.headers,
-                timeout=60,
-            )
-            response.raise_for_status()
-            batch = response.json().get("products", [])
-            if not batch:
-                break
-
-            for product in batch:
-                if not self._is_book_product(product):
-                    continue
-
-                if last_success:
-                    updated = self._parse_shopify_datetime(product.get("updated_at"))
-                    if updated and updated < last_success:
-                        continue
-
-                products.append(product)
-
-            page += 1
-
-        self.logger.info("%s: %d book products from catalog API", self.name, len(products))
-        return products
+        tags = product.get("tags")
+        if tags is None:
+            return product["in_filter_collection"]
+        return any(tag.startswith("cat:books") for tag in tags)
 
     def _strip_description(self, body_html: str | None) -> str | None:
         if not body_html:
@@ -155,7 +105,10 @@ class MeccaBooks(AbstractBookScraper):
         if not variants:
             return None
 
-        variant = variants[0]
+        available = [v for v in variants if v.get("available")]
+        variant = available[0] if available else variants[0]
+        if variant.get("currency_code", "USD") != "USD":
+            raise ScraperError(f"{self.name}: expected a USD catalog price")
         try:
             price = float(variant["price"])
         except (KeyError, TypeError, ValueError):
@@ -172,8 +125,10 @@ class MeccaBooks(AbstractBookScraper):
             "source": self.name,
             "title": product["title"],
             "price": price,
-            "instock": bool(variant.get("available")),
-            "publisher": product.get("vendor") or None,
+            "instock": bool(available),
+            "author": product.get("author")
+            or self._author_from_body_html(product.get("body_html")),
+            "publisher": product.get("publisher") or product.get("vendor") or None,
             "description": self._strip_description(product.get("body_html")),
             "image": image,
         }
@@ -209,98 +164,3 @@ class MeccaBooks(AbstractBookScraper):
             book_info["publisher"] = publisher
 
         return book_info
-
-    async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
-        self.logger.info("Crawling %s", self.name)
-        start = time.time()
-
-        self.test_base_url()
-
-        raw_products = self._collect_products(last_crawl_success)
-        if not raw_products:
-            self.logger.warning("%s: no book products found in catalog API", self.name)
-            return []
-
-        pending: list[dict] = []
-        for product in raw_products:
-            core = self._product_core_info(product)
-            if core is None:
-                continue
-            pending.append(
-                {
-                    "core": core,
-                    "body_html": product.get("body_html"),
-                }
-            )
-
-        if not pending:
-            self.logger.warning("%s: no valid book products after parsing", self.name)
-            return []
-
-        async with aiohttp.ClientSession() as session:
-            while pending:
-                batch = pending[: self.batch_size]
-                del pending[: self.batch_size]
-
-                tasks = [
-                    asyncio.create_task(self.fetch_page(session, item["core"]["url"]))
-                    for item in batch
-                ]
-                responses = await asyncio.gather(*tasks, return_exceptions=True)
-
-                for item, result in zip(batch, responses):
-                    core = item["core"]
-                    body_html = item.get("body_html")
-
-                    if isinstance(result, Exception):
-                        self.logger.error(
-                            "Exception while fetching %s: %s", core["url"], result
-                        )
-                        continue
-
-                    _, response = result
-                    author = None
-                    publisher = core.get("publisher")
-                    if response:
-                        html = response.decode("utf-8", errors="replace")
-                        author = self._extract_author_from_html(html, body_html)
-                        publisher = self._extract_publisher_from_html(
-                            html, core.get("publisher")
-                        )
-
-                    book_info = {
-                        key: value
-                        for key, value in core.items()
-                        if not key.startswith("_")
-                    }
-                    if author:
-                        book_info["author"] = author
-                    if publisher:
-                        book_info["publisher"] = publisher
-
-                    try:
-                        book = Book(**book_info)
-                        book.price *= self.convert_rate
-                    except ValidationError as error:
-                        self.logger.warning(
-                            "Could not validate book info on %s: %s",
-                            core["url"],
-                            error,
-                        )
-                        continue
-
-                    self.add_book(book)
-                    self.logger.info(
-                        "SUCCESS - Added %s to all books - %s", book.title, core["url"]
-                    )
-
-                if pending and self.batch_delay > 0:
-                    await asyncio.sleep(self.batch_delay)
-
-        self.logger.info(
-            "Finished crawling %s in %.1fs — %d books collected",
-            self.name,
-            time.time() - start,
-            len(self.all_books),
-        )
-        return self.all_books

@@ -3,17 +3,23 @@ import re
 import time
 from datetime import datetime
 
-import aiohttp
+import http_client
 import requests
 from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
 from book import Book
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 
 SITEMAP_URL = "https://www.islamicbookstore.com/sitemap.xml"
+INVENTORY_URL = "https://www.centrifugeconnect.com/clients/check_inventory.php"
 PRODUCT_URL_RE = re.compile(r"/[ab]?\d+\.html$")
+ITEM_ID_RE = re.compile(r"/([ab]?\d+)\.html$")
 PAGE_ATTRS_RE = re.compile(r"PAGE_ATTRS\s*=\s*(\{.*?\});", re.DOTALL)
+AVAIL_RE = re.compile(
+    r"getElementById\('cf-avail(\d*)'\)\s*\.innerHTML\s*=\s*'([^']*)'",
+    re.I,
+)
 
 BOOK_ROOTS = {
     "Books",
@@ -55,6 +61,56 @@ class IslamicBookstore(AbstractBookScraper):
 
     def is_product_url(self, url: str) -> bool:
         return bool(PRODUCT_URL_RE.search(url))
+
+    def item_id(self, url: str) -> str | None:
+        match = ITEM_ID_RE.search(url)
+        return match.group(1) if match else None
+
+    def inventory_url(self, item_ids: list[str]) -> str:
+        query = [
+            "si=islamicbookstore-com",
+            f"ids={len(item_ids)}",
+            "opt=",
+            "multi=",
+        ]
+        for index, item_id in enumerate(item_ids):
+            query.append(f"id{index}={item_id}")
+            query.append(f"code{index}={item_id}")
+        return f"{INVENTORY_URL}?{'&'.join(query)}"
+
+    def stock_from_inventory(self, js: str, item_ids: list[str]) -> dict[str, bool]:
+        """Live stock is injected by Centrifuge. schema.org on the page stays InStock."""
+        found: dict[str, bool] = {}
+        for match in AVAIL_RE.finditer(js):
+            raw_index = match.group(1)
+            index = int(raw_index) if raw_index else 0
+            if index >= len(item_ids):
+                continue
+            message = match.group(2).lower()
+            if "out of stock" in message:
+                found[item_ids[index]] = False
+            elif "in-stock" in message or "in stock" in message:
+                found[item_ids[index]] = True
+        return found
+
+    async def _fetch_stock(
+        self, session: http_client.Session, item_ids: list[str]
+    ) -> dict[str, bool]:
+        if not item_ids:
+            return {}
+        url = self.inventory_url(item_ids)
+        try:
+            async with session.get(url, headers=self.headers, timeout=30) as response:
+                if response.status != 200:
+                    self.logger.warning(
+                        "%s: inventory status %s", self.name, response.status
+                    )
+                    return {}
+                js = await response.text()
+        except Exception as error:
+            self.logger.warning("%s: inventory request failed: %s", self.name, error)
+            return {}
+        return self.stock_from_inventory(js, item_ids)
 
     def is_book_product(self, cat_name_path: str | None, html: str) -> bool:
         if cat_name_path:
@@ -230,17 +286,19 @@ class IslamicBookstore(AbstractBookScraper):
         return urls
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.logger.info("Crawling %s", self.name)
         start = time.time()
 
         self.test_base_url()
 
         product_urls = self._collect_product_urls(last_crawl_success)
+        self.can_prune_catalog = last_crawl_success is None
         if not product_urls:
             self.logger.warning("%s: no product URLs found in sitemap", self.name)
             return []
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             pending = list(product_urls)
             while pending:
                 batch = pending[: self.batch_size]
@@ -252,6 +310,7 @@ class IslamicBookstore(AbstractBookScraper):
                 ]
                 responses = await asyncio.gather(*tasks, return_exceptions=True)
 
+                ready: list[dict] = []
                 for url, result in zip(batch, responses):
                     if isinstance(result, Exception):
                         self.logger.error(
@@ -264,22 +323,44 @@ class IslamicBookstore(AbstractBookScraper):
                         continue
 
                     html = response.decode("latin-1", errors="replace")
+                    book_info = self._extract_from_html(html, url)
+                    if book_info is None:
+                        continue
+                    ready.append(book_info)
+
+                item_ids = [
+                    item_id
+                    for book_info in ready
+                    if (item_id := self.item_id(book_info["url"]))
+                ]
+                stock = await self._fetch_stock(session, item_ids)
+
+                for book_info in ready:
+                    item_id = self.item_id(book_info["url"])
+                    if item_id in stock:
+                        book_info["instock"] = stock[item_id]
                     try:
-                        book_info = self._extract_from_html(html, url)
-                        if book_info is None:
-                            continue
                         book = Book(**book_info)
                         book.price *= self.convert_rate
                     except ValidationError as error:
                         self.logger.warning(
-                            "Could not validate book info on %s: %s", url, error
+                            "Could not validate book info on %s: %s",
+                            book_info["url"],
+                            error,
                         )
                         continue
 
                     self.add_book(book)
-                    self.logger.info(
-                        "SUCCESS - Added %s to all books - %s", book.title, url
-                    )
+                    if book.instock:
+                        self.logger.info(
+                            "SUCCESS - Added %s to all books - %s",
+                            book.title,
+                            book.url,
+                        )
+                    else:
+                        self.logger.info(
+                            "OUT OF STOCK - %s - %s", book.title, book.url
+                        )
 
                 if pending and self.batch_delay > 0:
                     await asyncio.sleep(self.batch_delay)

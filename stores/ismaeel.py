@@ -5,6 +5,8 @@ from scraper import AbstractBookScraper
 
 
 class IsmaeelScraper(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__(
             "https://ismaeelbooks.co.uk/", "Ismaeel Books", convert_rate=1.3

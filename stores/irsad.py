@@ -1,8 +1,8 @@
 import asyncio
-import aiohttp
+import http_client
 from bs4 import BeautifulSoup
 import requests
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 import logging
 from book import Book
 import json
@@ -13,7 +13,29 @@ logger = logging.getLogger("scraper")
 TRY_TO_USD = 0.027
 
 
+def _jsonld_product(data):
+    """Return the schema.org Product node. The site wraps it in @graph."""
+    if isinstance(data, list):
+        for item in data:
+            found = _jsonld_product(item)
+            if found is not None:
+                return found
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_type = data.get("@type")
+    types = raw_type if isinstance(raw_type, list) else [raw_type]
+    if "Product" in types:
+        return data
+    graph = data.get("@graph")
+    if isinstance(graph, list):
+        return _jsonld_product(graph)
+    return None
+
+
 class Irsad(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://www.irsad.com.tr/", "Irsad", convert_rate=1)
         self.batch_size = 10
@@ -36,12 +58,11 @@ class Irsad(AbstractBookScraper):
         product_data = None
         for script in soup.find_all("script", type="application/ld+json"):
             try:
-                data = json.loads(script.string)
-                if data.get("@type") == "Product":
-                    product_data = data
-                    break
-            except (json.JSONDecodeError, AttributeError):
+                product_data = _jsonld_product(json.loads(script.string))
+            except (json.JSONDecodeError, AttributeError, TypeError):
                 continue
+            if product_data is not None:
+                break
 
         if product_data is None:
             self.logger.warning(
@@ -81,6 +102,7 @@ class Irsad(AbstractBookScraper):
         availability = offers.get("availability", "")
         book_info["instock"] = "InStock" in availability
         if not book_info["instock"]:
+            self.urls_marked_sold_out.append(url)
             self.logger.info(f"Skipping {url} - out of stock")
             return None
 
@@ -131,11 +153,12 @@ class Irsad(AbstractBookScraper):
         return list(product_urls)
 
     async def crawl_product_pages(self, last_crawl_success=None):
+        reset_catalog_run(self)
         self.test_base_url()
         product_urls = self.get_all_product_urls()
         total_urls = len(product_urls)
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             while product_urls:
                 batch_urls = product_urls[: self.batch_size]
                 product_urls = product_urls[self.batch_size :]
@@ -162,4 +185,5 @@ class Irsad(AbstractBookScraper):
                 if remaining % 100 == 0:
                     logger.info(f"Processed {total_urls - remaining}/{total_urls} URLs")
 
+        self.can_prune_catalog = True
         return self.all_books

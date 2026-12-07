@@ -1,8 +1,8 @@
 import asyncio
-import aiohttp
+import http_client
 import requests
 from bs4 import BeautifulSoup, SoupStrainer
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 from book import Book
 
 # TRY → USD conversion rate (approximate)
@@ -23,6 +23,8 @@ def _parse_try_price(text: str) -> float | None:
 
 
 class TahsilYayinevi(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://www.tahsilyayinevi.com/", "Tahsil Yayinevi", convert_rate=TRY_TO_USD)
         self.strainer = SoupStrainer(["h1", "div", "meta", "a", "span", "strong"])
@@ -100,10 +102,12 @@ class TahsilYayinevi(AbstractBookScraper):
         return book_info
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.test_base_url()
 
         # Collect all product URLs from both product sitemaps
         urls = []
+        sitemap_complete = True
         for sitemap_path in [
             "xml/sitemap_product_1.xml",
             "xml/sitemap_product_2.xml",
@@ -111,14 +115,16 @@ class TahsilYayinevi(AbstractBookScraper):
             sitemap_url = self.base_url + sitemap_path
             try:
                 resp = requests.get(sitemap_url, headers=self.headers, timeout=15)
+                resp.raise_for_status()
                 xml_soup = BeautifulSoup(resp.text, "xml")
                 urls.extend(loc.text for loc in xml_soup.find_all("loc"))
             except Exception as e:
+                sitemap_complete = False
                 self.logger.error(f"Could not fetch sitemap {sitemap_url}: {e}")
 
         self.logger.info(f"Found {len(urls)} product URLs from sitemaps")
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             all_res = []
             remaining = list(urls)
             while remaining:
@@ -144,4 +150,5 @@ class TahsilYayinevi(AbstractBookScraper):
                     except Exception as e:
                         self.logger.warning(f"Could not validate book for {url}: {e}")
 
+        self.can_prune_catalog = sitemap_complete
         return self.all_books

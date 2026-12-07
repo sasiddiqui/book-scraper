@@ -1,3 +1,6 @@
+import asyncio
+from datetime import datetime, timezone
+
 from stores.mawlanabooks import MawlanaBooks
 
 
@@ -60,3 +63,46 @@ def test_product_info_joins_authors_and_builds_url():
         "https://mawlanabooks.com/products/the-fundamentals-of-tawheed-islamic-monotheism"
     )
     assert book["image"] is None
+
+
+def test_catalog_does_not_depend_on_html_homepage(monkeypatch):
+    store = MawlanaBooks()
+    def blocked():
+        raise AssertionError("HTML homepage requested")
+    monkeypatch.setattr(store, "test_base_url", blocked)
+    monkeypatch.setattr(store, "_fetch_catalog", lambda: [_product(updatedAt="2026-10-12T12:00:00Z")])
+    book, = asyncio.run(store.crawl_product_pages())
+    assert book["author"] == "Bilal Philips"
+
+
+def test_prune_flag_follows_watermark(monkeypatch):
+    store = MawlanaBooks()
+    monkeypatch.setattr(
+        store,
+        "_fetch_catalog",
+        lambda: [_product(updatedAt="2026-10-12T12:00:00Z")],
+    )
+
+    asyncio.run(store.crawl_product_pages())
+    assert store.can_prune_catalog is True
+
+    asyncio.run(
+        store.crawl_product_pages(
+            last_crawl_success=datetime(2026, 11, 1, tzinfo=timezone.utc)
+        )
+    )
+    assert store.can_prune_catalog is False
+
+
+def test_sold_out_product_is_marked_for_deletion(monkeypatch):
+    store = MawlanaBooks()
+    monkeypatch.setattr(
+        store,
+        "_fetch_catalog",
+        lambda: [_product(availableForSale=False)],
+    )
+
+    assert asyncio.run(store.crawl_product_pages()) == []
+    assert store.urls_marked_sold_out == [
+        "https://mawlanabooks.com/products/the-fundamentals-of-tawheed-islamic-monotheism"
+    ]

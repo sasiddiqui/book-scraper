@@ -4,10 +4,10 @@
 # URLs come from the WordPress product sitemap.
 
 import asyncio
-import aiohttp
+import http_client
 from bs4 import BeautifulSoup
 import requests
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 import time
 from datetime import datetime
 from book import Book
@@ -28,8 +28,6 @@ class Daruliman(AbstractBookScraper):
         super().__init__("https://darulimanbooks.com/", "Darul Iman Books")
         self.batch_size = 5
         self.batch_delay = 0.1
-        # server ships brotli by default; limit to what aiohttp handles natively
-        self.headers["Accept-Encoding"] = "gzip, deflate"
 
     def is_product_url(self, url):
         return "/product/" in url
@@ -170,11 +168,12 @@ class Daruliman(AbstractBookScraper):
         return urls
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.test_base_url()
 
         urls = self._get_product_urls(last_crawl_success=last_crawl_success)
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             all_res = []
             while len(urls) > 0:
                 batch_urls = urls[: self.batch_size]
@@ -199,4 +198,5 @@ class Daruliman(AbstractBookScraper):
                     continue
                 self.add_book(book)
 
+        self.can_prune_catalog = last_crawl_success is None
         return self.all_books

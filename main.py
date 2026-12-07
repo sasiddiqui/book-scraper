@@ -23,7 +23,6 @@ from stores.darulhikmah import DarulHikmah
 from stores.daruliman import Daruliman
 from stores.osman import OsmanScraper
 from stores.tahsilyayinevi import TahsilYayinevi
-from stores.anadolukitapevi import Anadolukitapevi
 from stores.safinatulnajat import SafinatUlNajat
 from stores.islamicbookstore import IslamicBookstore
 from stores.jarirbooks import JarirBooks
@@ -32,7 +31,9 @@ from stores.turath import TurathPublishing
 from stores.whitethreadpress import WhiteThreadPress
 from stores.imamghazali import ImamGhazali
 from stores.mawlanabooks import MawlanaBooks
+from stores.shopifybooks import ShopifyBookStore
 from stores.assubki import AsSubkiBooks
+from stores.catalog_policy import auto_full_prune_days, full_prune_due
 from upload import BookManager, StatusManager
 import enrich_authors
 import logging
@@ -65,7 +66,6 @@ STORE_MAPPING = {
     "daruliman": Daruliman,
     "osman": OsmanScraper,
     "tahsilyayinevi": TahsilYayinevi,
-    "anadolukitapevi": Anadolukitapevi,
     "safinatulnajat": SafinatUlNajat,
     "islamicbookstore": IslamicBookstore,
     "jarirbooks": JarirBooks,
@@ -102,6 +102,10 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
         logger.info(f"Running scraper for store: {store_name}")
     else:
         scrapers = [
+            MeccaBooks,
+            TurathPublishing,
+            WhiteThreadPress,
+            ImamGhazali,
             ZakariyyaBooksScraper,
             AlHidayaah,
             Qurtuba,
@@ -124,14 +128,9 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
             Daruliman,
             OsmanScraper,
             TahsilYayinevi,
-            Anadolukitapevi,
             SafinatUlNajat,
             JarirBooks,
             IslamicBookstore,
-            MeccaBooks,
-            TurathPublishing,
-            WhiteThreadPress,
-            ImamGhazali,
             MawlanaBooks,
             AsSubkiBooks,
         ]
@@ -141,26 +140,83 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
     status = StatusManager(scrapers)
 
     for scraper in scrapers:
+        books = None
         try:
             scrape = scraper()
             status.set_status(scrape.name)
 
             start_time = datetime.now()
-            last_success = None if ignore_success else (
+            stored_success = None if ignore_success else (
                 status.status.get(scrape.name, {}).get("last_crawl_success") or None
             )
-            books = await scrape.crawl_product_pages(last_crawl_success= last_success if not ignore_success else None)
+            last_success = stored_success
+            auto_prune = False
+            # Incremental stores only see a slice after the first success.
+            # A periodic full pass is what lets pruning remove delisted URLs.
+            if (
+                stored_success is not None
+                and not getattr(scrape, "force_full_catalog", False)
+                and full_prune_due(
+                    status.status.get(scrape.name, {}).get("last_full_prune"),
+                    auto_full_prune_days(),
+                    start_time,
+                )
+            ):
+                logger.info(
+                    "%s: last full prune is older than AUTO_FULL_PRUNE_DAYS; "
+                    "ignoring last_crawl_success",
+                    scrape.name,
+                )
+                last_success = None
+                auto_prune = True
+
+            books = await scrape.crawl_product_pages(last_crawl_success=last_success)
 
             time_to_crawl = datetime.now() - start_time
             new_books = 0
-            # ensures that some books were actually found
-            if books:
-                if not no_save:
-                    # No incremental watermark => the scraper saw the whole catalog,
-                    # so upload_books can safely prune delisted books for this source.
+            if not no_save:
+                can_prune = getattr(scrape, "can_prune_catalog", False)
+                # An empty batch is not a catalog. Skip prune so a failed
+                # crawl cannot delete the source.
+                full_crawl = bool(books) and can_prune and (
+                    last_success is None
+                    or getattr(scrape, "force_full_catalog", False)
+                )
+                logger.info(
+                    "%s: full_crawl=%s can_prune_catalog=%s books=%d",
+                    scrape.name,
+                    full_crawl,
+                    can_prune,
+                    len(books) if books else 0,
+                )
+                if books:
+                    if isinstance(scrape, ShopifyBookStore):
+                        db.restore_missing_details(scrape.name, books)
                     new_books = db.upload_books(
-                        scrape.name, books, full_crawl=(last_success is None)
+                        scrape.name, books, full_crawl=full_crawl,
                     )
+                    legacy_match = getattr(scrape, "is_legacy_catalog_url", None)
+                    if full_crawl and callable(legacy_match):
+                        db.delete_matching_urls(scrape.name, legacy_match)
+                uploaded_urls = {
+                    book.get("url")
+                    for book in (books or [])
+                    if isinstance(book, dict)
+                }
+                sold_out = [
+                    url
+                    for url in dict.fromkeys(
+                        getattr(scrape, "urls_marked_sold_out", None) or []
+                    )
+                    if url and url not in uploaded_urls
+                ]
+                if sold_out:
+                    db.delete_by_urls(scrape.name, sold_out)
+            stamp_full_prune = (
+                datetime.now()
+                if (ignore_success or auto_prune or stored_success is None)
+                else None
+            )
 
         except Exception as e:
 
@@ -183,9 +239,12 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
                 new_books=new_books,
                 last_crawl_success=(
                     crawl_watermark
-                    if books and crawl_watermark is not None
+                    if crawl_watermark is not None and (
+                        books or (last_success is not None and isinstance(scrape, ShopifyBookStore))
+                    )
                     else (datetime.now() if books else None)
                 ),
+                last_full_prune=stamp_full_prune,
             )
 
         logger.info(f"Finished {scrape.name} in {time_to_crawl.seconds/60} minutes. {len(books) if books else 0} books found.")

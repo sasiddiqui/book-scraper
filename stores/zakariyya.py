@@ -2,13 +2,13 @@ import asyncio
 import time
 from datetime import datetime
 
-import aiohttp
+import http_client
 import requests
 from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
 from book import Book
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 
 SITEMAP_INDEX = "https://www.zakariyyabooks.com/sitemap_index.xml"
 
@@ -157,6 +157,7 @@ class ZakariyyaBooksScraper(AbstractBookScraper):
         initial_urls=list(),
         use_cached_links=None,
     ) -> list[dict]:
+        reset_catalog_run(self)
         if use_cached_links:
             return await super().crawl_product_pages(
                 last_crawl_success=last_crawl_success,
@@ -170,7 +171,7 @@ class ZakariyyaBooksScraper(AbstractBookScraper):
 
         product_urls = self._collect_product_urls(last_crawl_success)
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             pending = list(product_urls)
             while pending:
                 batch = pending[: self.batch_size]
@@ -212,6 +213,7 @@ class ZakariyyaBooksScraper(AbstractBookScraper):
         self.logger.info(
             f"Finished crawling {self.name} in {time.time() - start} seconds"
         )
+        self.can_prune_catalog = last_crawl_success is None
         return self.all_books
 
 

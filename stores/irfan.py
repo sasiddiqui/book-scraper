@@ -1,15 +1,17 @@
 # this scraper takes advantage of the sitemap
 
 import asyncio
-import aiohttp
+import http_client
 from bs4 import BeautifulSoup, SoupStrainer
 import requests
-from scraper import ScraperError, AbstractBookScraper
+from scraper import ScraperError, AbstractBookScraper, reset_catalog_run
 import time
 from book import Book
 
 
 class Irfan(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://www.irfanbooks.org/", "Irfan Books")
         self.strainer = SoupStrainer("meta")
@@ -59,7 +61,7 @@ class Irfan(AbstractBookScraper):
         return book_info
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
-
+        reset_catalog_run(self)
         self.test_base_url()
 
         sitemap = requests.get(self.base_url + "store-products-sitemap.xml").text
@@ -67,7 +69,7 @@ class Irfan(AbstractBookScraper):
         soup = BeautifulSoup(sitemap, "xml")
         urls = [url.text for url in soup.find_all("loc") if "file" not in url.text]
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             all_res = []
             while len(urls) > 0:
                 batch_urls = urls[: self.batch_size]
@@ -87,4 +89,5 @@ class Irfan(AbstractBookScraper):
                         book_info = Book(**book_info)
                         self.add_book(book_info)
 
+        self.can_prune_catalog = True
         return self.all_books

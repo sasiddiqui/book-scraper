@@ -4,6 +4,8 @@ from scraper import AbstractBookScraper
 
 
 class AlBadrBooksScraper(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://albadr.co.uk/", "Al-Badr", convert_rate=1.3)
         self.batch_size = 5

@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
 from book import Book
-from scraper import AbstractBookScraper, ScraperError
+from scraper import AbstractBookScraper, ScraperError, reset_catalog_run
 
 # Public Storefront token from the theme. It can read author metaobjects.
 # An Admin token is not required. Override with MAWLANA_TOKEN if the theme token rotates.
@@ -210,14 +210,15 @@ class MawlanaBooks(AbstractBookScraper):
         }
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.logger.info("Crawling %s", self.name)
         start = time.time()
 
-        self.test_base_url()
-
+        # The catalog request checks the API this scraper actually uses.
         raw_products, self.last_crawl_watermark = self._collect_products(
             last_crawl_success
         )
+        self.can_prune_catalog = last_crawl_success is None
         if not raw_products:
             self.logger.warning("%s: no products found in Storefront API", self.name)
             return []

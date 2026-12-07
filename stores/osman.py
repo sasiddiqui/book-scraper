@@ -3,7 +3,7 @@
 # then parses product pages (meta tags + WooCommerce markup + optional attributes).
 
 import asyncio
-import aiohttp
+import http_client
 import html
 import logging
 import re
@@ -12,7 +12,7 @@ from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
 from book import Book
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 
 logger = logging.getLogger("scraper")
 
@@ -205,10 +205,27 @@ class OsmanScraper(AbstractBookScraper):
         return sorted(set(out))
 
     def _collect_product_urls(self, last_crawl_success: datetime | None) -> list[str]:
+        sitemap_hrefs, urls = self._product_urls(last_crawl_success)
+        if not urls and last_crawl_success is not None:
+            self.logger.info(
+                "Osman Books: no sitemap entries newer than last crawl; "
+                "skipping product pages"
+            )
+        self.can_prune_catalog = last_crawl_success is None
+        logger.info(
+            "Osman Books: %d product URLs from %d sitemap(s)",
+            len(urls),
+            len(sitemap_hrefs),
+        )
+        return urls
+
+    def _product_urls(
+        self, last_crawl_success: datetime | None
+    ) -> tuple[list[str], list[str]]:
         sitemap_hrefs = self._product_sitemap_urls()
         if not sitemap_hrefs:
             self.logger.warning("Osman Books: no product sitemaps in index")
-            return []
+            return [], []
 
         urls: list[str] = []
         for sm_url in sitemap_hrefs:
@@ -247,20 +264,15 @@ class OsmanScraper(AbstractBookScraper):
             if u not in seen:
                 seen.add(u)
                 unique.append(u)
-
-        logger.info(
-            "Osman Books: %d product URLs from %d sitemap(s)",
-            len(unique),
-            len(sitemap_hrefs),
-        )
-        return unique
+        return sitemap_hrefs, unique
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.test_base_url()
 
         urls = self._collect_product_urls(last_crawl_success)
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             all_res: list = []
             pending = list(urls)
             while pending:

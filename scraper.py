@@ -1,7 +1,7 @@
 from pydantic import ValidationError
 from abc import ABC, abstractmethod
 
-import requests
+import http_client
 from book import Book
 import json
 import time
@@ -56,7 +56,30 @@ import aiohttp
 from aiohttp import ClientSession
 
 
+def reset_catalog_run(scraper) -> None:
+    """A crawl has not enumerated the catalog or proved any URL sold out yet."""
+    scraper.can_prune_catalog = False
+    scraper.urls_marked_sold_out = []
+
+
+def split_sold_out(records) -> tuple[list, list[str]]:
+    """Keep in-stock rows for upload. Proven sold-out URLs are deleted separately."""
+    instock = []
+    sold_out = []
+    for record in records:
+        if not record:
+            continue
+        if record.get("instock") is False and record.get("url"):
+            sold_out.append(record["url"])
+            continue
+        instock.append(record)
+    return instock, sold_out
+
+
 class AbstractBookScraper(ABC):
+    # True when every successful run enumerates the catalog this store intends to sell.
+    # Incremental stores leave this False and prune only on a full pass.
+    force_full_catalog = False
     def __init__(self, base_url, name, convert_rate=1):
         # ensure that the base url ends with a slash
         if not base_url.endswith("/"):
@@ -71,21 +94,16 @@ class AbstractBookScraper(ABC):
         self.count = 0
         self.batch_size = 5
         self.strainer = SoupStrainer()
+        # No Sec-Fetch-* / full Chrome header set: paired with a non-Chrome
+        # TLS fingerprint, Cloudflare/Shopify answer 403.
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "gzip, deflate, br",
-            "DNT": "1",
-            "Connection": "keep-alive",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-            "Cache-Control": "max-age=0",
         }
         self.batch_delay = 0  # Delay between batches in seconds
+        # None = honest curl-style client; "safari" for Cloudflare-fronted stores.
+        self.impersonate = None
 
         self.error_count = 0
         self.ERROR_THRESHOLD = 20
@@ -99,6 +117,7 @@ class AbstractBookScraper(ABC):
         # converting from GBP to USD
         self.convert_rate = convert_rate
         self.test_urls = []  # urls that should cover all possible cases
+        reset_catalog_run(self)
 
     @abstractmethod
     def extract_book_info(self, soup: BeautifulSoup, url) -> Book | None:
@@ -149,8 +168,15 @@ class AbstractBookScraper(ABC):
 
     # in a method so that it can be overridden by some scrapers
     def add_book(self, book_info: Book) -> None:
-        if book_info and book_info.instock:
-            self.all_books.append(book_info.model_dump(exclude_none=True))
+        if not book_info:
+            return
+        if not book_info.instock:
+            # Fetched and confirmed sold out. Incremental crawls never prune,
+            # so the URL has to be deleted explicitly.
+            if book_info.url:
+                self.urls_marked_sold_out.append(book_info.url)
+            return
+        self.all_books.append(book_info.model_dump(exclude_none=True))
 
     async def _pause_all(self, delay: int, reason: str) -> None:
         """Pause every concurrent fetch for `delay` seconds.
@@ -190,7 +216,6 @@ class AbstractBookScraper(ABC):
         headers = self.headers.copy()
         if referer:
             headers["Referer"] = referer
-            headers["Sec-Fetch-Site"] = "same-origin"
 
         try:
             async with session.get(url, headers=headers, timeout=30) as response:
@@ -202,9 +227,15 @@ class AbstractBookScraper(ABC):
                     f"Failed to retrieve the page at {url}. Status code: {response.status}"
                 )
 
+                # 403 = blocked; retrying deepens it. Blocked homepage must
+                # fail the store, else an empty run counts as success.
+                if response.status == 403:
+                    if url == self.base_url:
+                        raise ScraperError(f"403 on homepage {url}")
+                    return url, None
+
                 # transient errors: pause ALL concurrent fetches and retry
                 if response.status in [503, 429, 301]:
-                    self.error_count += 1
                     retry_after = response.headers.get("Retry-After")
                     try:
                         delay = int(retry_after) + 1 if retry_after else 2 ** attempt
@@ -221,7 +252,7 @@ class AbstractBookScraper(ABC):
                         session, url, referer, attempt + 1, max_attempts
                     )
 
-        except (asyncio.TimeoutError, aiohttp.ServerTimeoutError) as e:
+        except (asyncio.TimeoutError, aiohttp.ServerTimeoutError, http_client.Timeout) as e:
             self.error_count += 1
             self.logger.error(
                 f"Timeout on {url} (attempt {attempt}/{max_attempts}): {e}"
@@ -262,7 +293,12 @@ class AbstractBookScraper(ABC):
             self.all_books = pickle.load(file)
 
     def test_base_url(self):
-        response = requests.get(self.base_url, headers=self.headers, timeout=10)
+        response = http_client.get(
+            self.base_url,
+            headers=self.headers,
+            impersonate=self.impersonate,
+            timeout=10,
+        )
         if response.status_code == 200:
             return True
         else:
@@ -274,6 +310,7 @@ class AbstractBookScraper(ABC):
         self, last_crawl_success=None, initial_urls=list(), use_cached_links=None
     ) -> list[dict]:
         self.logger.info(f"Crawling {self.name}")
+        reset_catalog_run(self)
 
         start = time.time()
         if use_cached_links:
@@ -286,7 +323,7 @@ class AbstractBookScraper(ABC):
 
         self.count = 0
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             last_url = self.base_url  # Track last URL for referer header
             while self.urls_to_visit:
                 tasks = []
@@ -315,6 +352,8 @@ class AbstractBookScraper(ABC):
                 for url, result in zip(batch_urls, responses):
                     # Skip if result is an exception
                     if isinstance(result, Exception):
+                        if url == self.base_url:
+                            raise result
                         self.logger.error(f"Exception while fetching {url}: {result}")
                         self.count += 1
                         continue
@@ -394,4 +433,7 @@ class AbstractBookScraper(ABC):
             self.logger.info(
                 f"Finished crawling {self.name} in {time.time() - start} seconds"
             )
+            # A resumed link cache is a partial queue, not the catalog.
+            if not use_cached_links:
+                self.can_prune_catalog = True
             return self.all_books

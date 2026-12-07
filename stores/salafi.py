@@ -6,11 +6,14 @@ from bs4 import SoupStrainer
 
 
 class Salafi(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__(
             "https://salafibookstore.com", "Salafi Books", convert_rate=1.33
         )
         self.batch_size = 4
+        self.impersonate = "safari"
         self.test_urls = [
             "https://salafibookstore.com/product/taleeq-ala-meemiyyah-ibn-al-qayyim/",
             "https://salafibookstore.com/product/the-book-of-manners/",

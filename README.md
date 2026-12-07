@@ -23,6 +23,32 @@ python main.py --store maktabahalhidayah       # one store
 python main.py --store ... --enrich            # + author enrichment batch
 ```
 
+### Shopify catalogs
+
+The `abuhanifah`, `alhidaayah`, `buraq`, `imamghazali`, `jarirbooks`, `jqubookstore`, `kunuz`, `meccabooks`, `turath`, and `whitethreadpress` adapters read the [Storefront API](https://shopify.dev/docs/api/storefront/2026-10). No token is required for public catalog data. These adapters do not fetch storefront homepages or HTML product pages. Prices come from variant offers; incremental runs use Shopify's `updatedAt`.
+
+To include tags and storefront-readable `custom.author` / `custom.publisher` text metafields, set `SHOPIFY_<STORE>_TOKEN` to that merchant's **public Storefront access token** (for example `SHOPIFY_MECCABOOKS_TOKEN`). Do not supply an Admin API token. Without a token, authors or publishers can be missing. Mecca uses known book types plus the shop's public `books` collection. Imam Ghazali stays within `store` and excludes the `online-courses` and `igp-member-courses` collections. These two tokenless runs upsert books but never delete missing URLs based on inferred classification.
+
+After adding a token, run `python main.py --store <store> --ignore-success` to refresh metadata on unchanged books and to prune URLs that are no longer in an authoritative catalog. That command writes to the database. For a database-free smoke test, call the adapter directly:
+
+```bash
+python -c 'import asyncio; from stores.turath import TurathPublishing; print(len(asyncio.run(TurathPublishing().crawl_product_pages())))'
+```
+
+## Sold-out and delisted books
+
+A crawl that enumerated the store's catalog deletes database rows whose URLs were not in the in-stock batch. If that would remove more than half the store, deletion is skipped (`DELETION_SAFETY_RATIO` in `upload.py`). A URL that was fetched and found sold out is deleted even when the rest of the crawl was incremental, and that delete is not subject to the half-catalog cap.
+
+Stores that read the whole catalog on every run prune every successful run. Incremental stores (Shopify `updatedAt`, sitemap `lastmod`, Mawlana Books, Safinat Ul-Najat) prune missing URLs only when there is no watermark: the first run, `--ignore-success`, or an automatic full pass.
+
+`AUTO_FULL_PRUNE_DAYS` defaults to `0`, which disables the automatic pass. Set it to `7` to ignore `last_crawl_success` once that many days have passed since `last_full_prune`. With the variable left at `0`, schedule a full pass yourself:
+
+```bash
+python main.py --store zakariyya --ignore-success
+```
+
+Mecca Books and Imam Ghazali do not treat a tokenless collection guess as proof a missing URL was delisted. Set `SHOPIFY_MECCABOOKS_TOKEN` or `SHOPIFY_IMAMGHAZALI_TOKEN`, then run `--ignore-success` for that store. The log line `full_crawl=True` is the prune. `can_prune_catalog=False` means this run will not delete missing URLs.
+
 ## Semantic search embeddings
 
 Every book gets a Voyage embedding over `title` (or `title\nauthor` when an author is known) during upload. Vectors are cached in a MongoDB `embedding_cache` collection keyed by `sha256(model|text)` so identical titles across stores and re-crawls cost zero API calls.

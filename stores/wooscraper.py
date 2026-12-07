@@ -1,7 +1,7 @@
 # scraper for woo based websites
 
 import requests
-from scraper import ScraperError
+from scraper import ScraperError, reset_catalog_run, split_sold_out
 import logging
 
 logger = logging.getLogger("scraper")
@@ -10,11 +10,14 @@ formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
 
 
 class WooScraper:
+    force_full_catalog = True
+
     def __init__(self, name: str, base_url: str, username: str, password: str):
         self.base_url = base_url
         self.username = username
         self.password = password
         self.name = name
+        reset_catalog_run(self)
 
     def test_base_url(self):
         response = requests.get(
@@ -43,7 +46,7 @@ class WooScraper:
         return book_info
 
     async def crawl_product_pages(self, last_crawl_success=None):
-
+        reset_catalog_run(self)
         self.test_base_url()
 
         products = []
@@ -62,9 +65,9 @@ class WooScraper:
             products.extend(r)
             page += 1
 
-        return list(
-            filter(
-                lambda x: x is not None,
-                [self.extract_book_info(product) for product in products],
-            )
+        books, sold_out = split_sold_out(
+            self.extract_book_info(product) for product in products
         )
+        self.urls_marked_sold_out = sold_out
+        self.can_prune_catalog = True
+        return books

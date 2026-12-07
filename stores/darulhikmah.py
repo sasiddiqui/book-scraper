@@ -3,10 +3,10 @@
 # but publisher and author live in the custom-fields <dl> so we pull them with regex.
 
 import asyncio
-import aiohttp
+import http_client
 from bs4 import BeautifulSoup
 import requests
-from scraper import AbstractBookScraper
+from scraper import AbstractBookScraper, reset_catalog_run
 import time
 from book import Book
 import logging
@@ -28,6 +28,8 @@ AUTHOR_RE = re.compile(
 
 
 class DarulHikmah(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__(
             "https://islamicbookcenter.org/", "Darul Hikmah Bookstore"
@@ -108,9 +110,10 @@ class DarulHikmah(AbstractBookScraper):
 
         return book_info
 
-    def _get_product_urls(self) -> list[str]:
+    def _get_product_urls(self) -> tuple[list[str], bool]:
         """Walk the paginated product sitemap until a page has no <loc> entries."""
         product_urls: list[str] = []
+        sitemap_complete = True
         page = 1
         while True:
             sitemap_url = (
@@ -120,9 +123,11 @@ class DarulHikmah(AbstractBookScraper):
                 resp = requests.get(sitemap_url, headers=self.headers, timeout=30)
             except requests.RequestException as e:
                 logger.warning(f"DarulHikmah - failed to fetch {sitemap_url}: {e}")
+                sitemap_complete = False
                 break
 
             if resp.status_code != 200 or not resp.text.strip():
+                sitemap_complete = False
                 break
 
             sitemap = BeautifulSoup(resp.text, "xml")
@@ -143,15 +148,16 @@ class DarulHikmah(AbstractBookScraper):
             if u not in seen:
                 seen.add(u)
                 unique_urls.append(u)
-        return unique_urls
+        return unique_urls, sitemap_complete
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.test_base_url()
 
-        urls = self._get_product_urls()
+        urls, sitemap_complete = self._get_product_urls()
         logger.info(f"DarulHikmah - Found {len(urls)} product URLs")
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             all_res = []
             while len(urls) > 0:
                 batch_urls = urls[: self.batch_size]
@@ -175,4 +181,5 @@ class DarulHikmah(AbstractBookScraper):
                         continue
                     self.add_book(book)
 
+        self.can_prune_catalog = sitemap_complete
         return self.all_books

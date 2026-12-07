@@ -7,7 +7,7 @@ from datetime import datetime
 
 import requests
 
-from scraper import ScraperError
+from scraper import ScraperError, reset_catalog_run, split_sold_out
 
 logger = logging.getLogger("scraper")
 
@@ -30,6 +30,7 @@ class WooStoreScraper:
         self.page_delay = page_delay
         self.store_api = f"{self.base_url}/wp-json/wc/store/v1"
         self._allowed_category_ids: set[int] | None = None
+        reset_catalog_run(self)
 
     def _get_allowed_category_ids(self) -> set[int]:
         if self._allowed_category_ids is not None:
@@ -244,6 +245,7 @@ class WooStoreScraper:
         return products
 
     async def crawl_product_pages(self, last_crawl_success=None):
+        reset_catalog_run(self)
         self.test_base_url()
         if self.category_ids:
             self._get_allowed_category_ids()
@@ -261,4 +263,8 @@ class WooStoreScraper:
             book_info = self.extract_book_info(product)
             if book_info is not None:
                 books.append(book_info)
-        return books
+        instock, sold_out = split_sold_out(books)
+        self.urls_marked_sold_out = sold_out
+        # Modified-since fetches are a slice. Prune only when the full catalog was read.
+        self.can_prune_catalog = not last_crawl_success
+        return instock

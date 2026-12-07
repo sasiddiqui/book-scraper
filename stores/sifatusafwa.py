@@ -4,13 +4,13 @@ import json
 import time
 from datetime import datetime
 
-import aiohttp
+import http_client
 import requests
 from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
 from book import Book
-from scraper import AbstractBookScraper, ScraperError
+from scraper import AbstractBookScraper, ScraperError, reset_catalog_run
 
 SITEMAP_URL = "https://www.sifatusafwa.com/1_en_0_sitemap.xml"
 # PrestaShop product pages: /en/{category}/{slug}.html
@@ -25,14 +25,18 @@ class SifatuSafwa(AbstractBookScraper):
         )
         self.batch_size = 5
         self.batch_delay = 0.2
+        self.impersonate = "safari"
 
     # ------------------------------------------------------------------
     # Cloudflare guard: a 200 that is still a challenge page must fail fast
     # ------------------------------------------------------------------
 
     def test_base_url(self):
-        response = requests.get(
-            self.base_url + "/en/", headers=self.headers, timeout=15
+        response = http_client.get(
+            self.base_url + "en/",
+            headers=self.headers,
+            impersonate=self.impersonate,
+            timeout=15,
         )
         if response.status_code != 200 or "just a moment" in response.text.lower():
             raise ScraperError(
@@ -216,17 +220,19 @@ class SifatuSafwa(AbstractBookScraper):
     # ------------------------------------------------------------------
 
     async def crawl_product_pages(self, last_crawl_success=None) -> list[dict]:
+        reset_catalog_run(self)
         self.logger.info(f"Crawling {self.name}")
         start = time.time()
 
         self.test_base_url()
 
         product_urls = self._collect_product_urls(last_crawl_success)
+        self.can_prune_catalog = last_crawl_success is None
         if not product_urls:
             self.logger.warning(f"{self.name}: no product URLs found in sitemap")
             return []
 
-        async with aiohttp.ClientSession() as session:
+        async with http_client.Session(self.impersonate) as session:
             pending = list(product_urls)
             while pending:
                 batch = pending[: self.batch_size]

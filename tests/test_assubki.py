@@ -29,6 +29,25 @@ def test_to_book_maps_fields_and_converts_gbp():
     assert book.image.startswith("https://assubkibooks.co.uk/")
 
 
+def test_to_book_puts_native_title_before_english():
+    book = AsSubkiBooks()._to_book(
+        _item(nativeTitle="  الفقه الميسر  (تهذيب كفاية الاخيار)  ")
+    )
+
+    assert book.title == (
+        "الفقه الميسر  (تهذيب كفاية الاخيار)\n"
+        "A Comprehensive Guide to Shafi Fiqh"
+    )
+
+
+def test_to_book_skips_duplicate_native_title():
+    book = AsSubkiBooks()._to_book(
+        _item(nativeTitle="a comprehensive guide to shafi fiqh")
+    )
+
+    assert book.title == "A Comprehensive Guide to Shafi Fiqh"
+
+
 def test_to_book_skips_incomplete_items():
     scraper = AsSubkiBooks()
     assert scraper._to_book(_item(title="  ")) is None

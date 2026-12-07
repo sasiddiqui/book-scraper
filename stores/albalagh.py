@@ -4,6 +4,8 @@ from bs4 import SoupStrainer
 
 
 class AlBalagh(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://www.albalaghbooks.com", "Al-Balagh")
         self.headers["User-Agent"] = "Kitaab Finder Scraper"

@@ -1,8 +1,10 @@
 import requests
-from scraper import ScraperError
+from scraper import ScraperError, reset_catalog_run, split_sold_out
 
 
 class ShopifyScraper:
+    force_full_catalog = True
+
     def __init__(
         self,
         name: str,
@@ -17,6 +19,7 @@ class ShopifyScraper:
             "Content-Type": "application/json",
             "X-Shopify-Storefront-Access-Token": storefront_token,
         }
+        reset_catalog_run(self)
 
     @property
     def graphql_url(self) -> str:
@@ -60,6 +63,7 @@ class ShopifyScraper:
         return url.startswith(self.base_url) and "/products/" in url
 
     async def crawl_product_pages(self, last_crawl_success=None):
+        reset_catalog_run(self)
         self.test_base_url()
 
         query = """
@@ -104,4 +108,7 @@ class ShopifyScraper:
             if not page_info["hasNextPage"]:
                 break
 
-        return products
+        books, sold_out = split_sold_out(products)
+        self.urls_marked_sold_out = sold_out
+        self.can_prune_catalog = True
+        return books

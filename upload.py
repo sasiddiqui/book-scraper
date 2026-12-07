@@ -72,6 +72,7 @@ class StatusManager:
         time_to_crawl: int,
         new_books: int | None = None,
         last_crawl_success=None,
+        last_full_prune=None,
     ):
         if scraper_name not in self.status:
             raise ValueError(f"Scraper {scraper_name} not found in status")
@@ -86,6 +87,9 @@ class StatusManager:
 
         if last_crawl_success is not None:
             self.status[scraper_name]["last_crawl_success"] = last_crawl_success
+
+        if last_full_prune is not None:
+            self.status[scraper_name]["last_full_prune"] = last_full_prune
 
         self._save()
 
@@ -139,6 +143,27 @@ class BookManager:
         # Backs the per-source upsert filter and the count_documents({"source"}) calls
         # in StatusManager. Idempotent — a no-op once the index exists.
         self.books.create_index([("source", 1), ("url", 1)], name="source_1_url_1")
+
+    def restore_missing_details(self, source: str, books: list[dict]) -> None:
+        """A missing field in a limited catalog response is not a deletion.
+
+        Restore known metadata before deriving search fields and embeddings.
+        Only used by adapters that can lose field visibility between runs.
+        """
+        fields = ("author", "authorArabic", "publisher")
+        for start in range(0, len(books), UPSERT_CHUNK):
+            batch = {b["url"]: b for b in books[start:start + UPSERT_CHUNK]
+                     if any(not b.get(field) for field in fields)}
+            if not batch:
+                continue
+            for existing in self.books.find(
+                {"source": source, "url": {"$in": list(batch)}},
+                {"_id": 0, "url": 1, **dict.fromkeys(fields, 1)},
+            ):
+                book = batch[existing["url"]]
+                for field in fields:
+                    if not book.get(field) and existing.get(field):
+                        book[field] = existing[field]
 
     def _apply_author_cache(self, books: list[dict]) -> int:
         """
@@ -355,3 +380,31 @@ class BookManager:
         )
 
         return new_count
+
+    def delete_by_urls(self, source: str, urls: list[str]) -> int:
+        """Delete specific URLs this crawl proved sold out or delisted.
+
+        Unlike full-catalog pruning, this does not apply DELETION_SAFETY_RATIO:
+        each URL was fetched and confirmed absent from the in-stock batch.
+        """
+        unique = list(dict.fromkeys(url for url in urls if url))
+        deleted = 0
+        for start in range(0, len(unique), UPSERT_CHUNK):
+            chunk = unique[start : start + UPSERT_CHUNK]
+            result = self.books.delete_many(
+                {"source": source, "url": {"$in": chunk}}
+            )
+            deleted += result.deleted_count
+        logger.info(
+            f"delete_by_urls: {source} — deleted {deleted}/{len(unique)}"
+        )
+        return deleted
+
+    def delete_matching_urls(self, source: str, predicate) -> int:
+        """Delete rows whose URL passes ``predicate``. Not subject to the half-catalog cap."""
+        urls = [
+            doc["url"]
+            for doc in self.books.find({"source": source}, {"url": 1, "_id": 0})
+            if doc.get("url") and predicate(doc["url"])
+        ]
+        return self.delete_by_urls(source, urls)

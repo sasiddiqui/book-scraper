@@ -60,6 +60,8 @@ def _with_english_title(arabic_title: str, english_name: str | None) -> str:
 
 
 class Kastntinya(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://kastntinya.com", "Kastntinya")
         self.batch_size = 25

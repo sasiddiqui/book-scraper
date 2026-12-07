@@ -4,6 +4,8 @@ from scraper import AbstractBookScraper
 
 
 class Qurtuba(AbstractBookScraper):
+    force_full_catalog = True
+
     def __init__(self):
         super().__init__("https://qurtubabooks.com/", "Qurtuba", convert_rate=1.3)
 
