@@ -33,7 +33,19 @@ from stores.whitethreadpress import WhiteThreadPress
 from stores.imamghazali import ImamGhazali
 from stores.mawlanabooks import MawlanaBooks
 from stores.assubki import AsSubkiBooks
+from stores.usmanibookcentre import UsmaniBookCentre
+from stores.barakat import BarakatBookshop
+from stores.dartaymiyyah import DarTaymiyyah
+from stores.quranwahadith import QuranWaHadith
+from stores.muhibalkutub import MuhibAlKutub
+from stores.idara import Idara
+from stores.arabicbookslondon import ArabicBooksLondon
+from stores.sallastores import Suotuor, AlRawy, Bookshelvess, AlKutubiyeen, DarAlMinhaj, DarAlHadarah
+from stores.shopifystores import TadabburBooks, DarAlTaqwa, AlIhsanShop, FurqaanBookstore, DarAmmar, HabibIslamicBookstore, RevertMuslimah, DarulKutub, BookFanar, DeenSquare
+from stores.rushd import Rushd
 from upload import BookManager, StatusManager
+from book import clean_books
+from scraper import StorefrontClosedError
 import enrich_authors
 import logging
 from dotenv import load_dotenv
@@ -75,6 +87,30 @@ STORE_MAPPING = {
     "imamghazali": ImamGhazali,
     "mawlanabooks": MawlanaBooks,
     "assubki": AsSubkiBooks,
+    "usmani": UsmaniBookCentre,
+    "barakat": BarakatBookshop,
+    "dartaymiyyah": DarTaymiyyah,
+    "quranwahadith": QuranWaHadith,
+    "muhibalkutub": MuhibAlKutub,
+    "idara": Idara,
+    "arabicbookslondon": ArabicBooksLondon,
+    "suotuor": Suotuor,
+    "alrawy": AlRawy,
+    "bookshelvess": Bookshelvess,
+    "alkutubiyeen": AlKutubiyeen,
+    "alminhaj": DarAlMinhaj,
+    "daralhadarah": DarAlHadarah,
+    "tadabbur": TadabburBooks,
+    "daraltaqwa": DarAlTaqwa,
+    "alihsan": AlIhsanShop,
+    "furqaan": FurqaanBookstore,
+    "darammar": DarAmmar,
+    "habib": HabibIslamicBookstore,
+    "revertmuslimah": RevertMuslimah,
+    "darulkutub": DarulKutub,
+    "bookfanar": BookFanar,
+    "deensquare": DeenSquare,
+    "rushd": Rushd,
 }
 
 
@@ -134,6 +170,30 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
             ImamGhazali,
             MawlanaBooks,
             AsSubkiBooks,
+            UsmaniBookCentre,
+            BarakatBookshop,
+            DarTaymiyyah,
+            QuranWaHadith,
+            MuhibAlKutub,
+            Idara,
+            ArabicBooksLondon,
+            Suotuor,
+            AlRawy,
+            Bookshelvess,
+            AlKutubiyeen,
+            DarAlMinhaj,
+            DarAlHadarah,
+            TadabburBooks,
+            DarAlTaqwa,
+            AlIhsanShop,
+            FurqaanBookstore,
+            DarAmmar,
+            HabibIslamicBookstore,
+            RevertMuslimah,
+            DarulKutub,
+            BookFanar,
+            DeenSquare,
+            Rushd,
         ]
         logger.info("Running all scrapers")
 
@@ -150,6 +210,7 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
                 status.status.get(scrape.name, {}).get("last_crawl_success") or None
             )
             books = await scrape.crawl_product_pages(last_crawl_success= last_success if not ignore_success else None)
+            books = clean_books(books, logger)
 
             time_to_crawl = datetime.now() - start_time
             new_books = 0
@@ -165,6 +226,11 @@ async def main(store_name=None, no_save=False, enrich=False, ignore_success=Fals
         except Exception as e:
 
             time_to_crawl = datetime.now() - start_time
+            if isinstance(e, StorefrontClosedError) and not no_save:
+                try:
+                    db.mark_source_unavailable(scrape.name)
+                except Exception as mark_error:
+                    logger.error(f"Could not hide {scrape.name} books: {mark_error}")
             logger.error(f"Critical Error in {scrape.name}: {e}", exc_info=True)
             status.update_status(
                 scrape.name,

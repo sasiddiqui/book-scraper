@@ -13,6 +13,7 @@ import requests
 from bs4 import BeautifulSoup
 from book import Book
 from scraper import AbstractBookScraper
+from stores.currency import TO_USD
 
 logger = logging.getLogger("scraper")
 
@@ -41,7 +42,7 @@ class OsmanScraper(AbstractBookScraper):
         super().__init__(
             "https://osmanbooks.com/",
             "Osman Books",
-            convert_rate=1.35,
+            convert_rate=TO_USD["GBP"],
         )
         self.batch_size = 10
         self.batch_delay = 0.1

@@ -7,6 +7,7 @@ import requests
 from scraper import ScraperError, AbstractBookScraper
 import time
 from book import Book
+from pydantic import ValidationError
 
 
 class Irfan(AbstractBookScraper):
@@ -84,7 +85,9 @@ class Irfan(AbstractBookScraper):
                     soup = BeautifulSoup(response, "lxml", parse_only=self.strainer)
                     book_info = self.extract_book_info(soup, url)
                     if book_info is not None:
-                        book_info = Book(**book_info)
-                        self.add_book(book_info)
+                        try:
+                            self.add_book(Book(**book_info))
+                        except ValidationError as error:
+                            self.logger.warning(f"Could not validate {url}: {error}")
 
         return self.all_books

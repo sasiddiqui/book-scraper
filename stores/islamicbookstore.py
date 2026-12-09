@@ -8,11 +8,21 @@ import requests
 from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
+from html import unescape
+
 from book import Book
 from scraper import AbstractBookScraper
+from stores.sitemapldscraper import find_product_ld
 
 SITEMAP_URL = "https://www.islamicbookstore.com/sitemap.xml"
 PRODUCT_URL_RE = re.compile(r"/[ab]?\d+\.html$")
+# content may be quoted either way and hold the other quote ("Da'wah ...").
+OG_TITLE_RE = re.compile(
+    r"""<meta[^>]+property=["']og:title["'][^>]+content=(["'])(.*?)\1""",
+    re.IGNORECASE | re.DOTALL,
+)
+H1_NAME_RE = re.compile(r'<h1[^>]*itemprop=["\']name["\'][^>]*>(.*?)</h1>', re.I | re.S)
+TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 PAGE_ATTRS_RE = re.compile(r"PAGE_ATTRS\s*=\s*(\{.*?\});", re.DOTALL)
 
 BOOK_ROOTS = {
@@ -109,6 +119,21 @@ class IslamicBookstore(AbstractBookScraper):
             "cat_name_path": self._page_attr(block, "catNamePath"),
         }
 
+    def _page_title(self, html: str) -> str | None:
+        """Title from JSON-LD, og:title, <h1 itemprop=name> or <title>. PAGE_ATTRS' name is sometimes the
+        category breadcrumb ("Books > ... > ...") or mis-encoded bytes."""
+        product = find_product_ld(html)
+        candidates = [product.get("name") if product else None]
+        for pattern in (OG_TITLE_RE, H1_NAME_RE, TITLE_TAG_RE):
+            match = pattern.search(html)
+            if match:
+                text = re.sub(r"<[^>]+>", " ", match.group(match.lastindex))
+                candidates.append(unescape(text))
+        for name in candidates:
+            if isinstance(name, str) and name.strip() and " > " not in name:
+                return " ".join(name.split())
+        return None
+
     def _parse_caption(self, html: str) -> dict[str, str | None]:
         match = re.search(r'class="caption[^"]*"[^>]*>(.*?)</div>', html, re.DOTALL | re.I)
         if not match:
@@ -170,7 +195,7 @@ class IslamicBookstore(AbstractBookScraper):
         book_info = {
             "url": url,
             "source": self.name,
-            "title": page_attrs["title"],
+            "title": self._page_title(html) or page_attrs["title"],
             "price": page_attrs["price"],
             "instock": page_attrs["instock"],
         }
@@ -263,7 +288,8 @@ class IslamicBookstore(AbstractBookScraper):
                     if not response:
                         continue
 
-                    html = response.decode("latin-1", errors="replace")
+                    # The store serves Windows-1252 (0x96 is an en dash), not latin-1.
+                    html = response.decode("cp1252", errors="replace")
                     try:
                         book_info = self._extract_from_html(html, url)
                         if book_info is None:

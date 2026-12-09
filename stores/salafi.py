@@ -3,12 +3,13 @@ from scraper import AbstractBookScraper
 from bs4 import BeautifulSoup
 import re
 from bs4 import SoupStrainer
+from stores.currency import TO_USD
 
 
 class Salafi(AbstractBookScraper):
     def __init__(self):
         super().__init__(
-            "https://salafibookstore.com", "Salafi Books", convert_rate=1.33
+            "https://salafibookstore.com", "Salafi Books", convert_rate=TO_USD["GBP"]
         )
         self.batch_size = 4
         self.test_urls = [
@@ -51,11 +52,15 @@ class Salafi(AbstractBookScraper):
             return None
 
         try:
-            price = soup.find("bdi").text
+            # On sale items the first <bdi> is the struck-through original
+            # price; the current price is inside <ins> (else the only <bdi>).
+            price_box = soup.find("p", class_="price") or soup
+            current = price_box.find("ins") or price_box
+            price = current.find("bdi").text
             if price:
-                book_info["price"] = float(price.replace("£", ""))
+                book_info["price"] = float(price.replace("£", "").replace(",", ""))
 
-        except AttributeError:
+        except (AttributeError, ValueError):
             self.logger.warning(f"Could not find price for {url}")
             return None
 

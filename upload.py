@@ -248,6 +248,17 @@ class BookManager:
             applied += 1
         return applied
 
+    def mark_source_unavailable(self, source: str) -> int:
+        """Hide a source's books from search (instock=False) while its storefront
+        is closed; the next successful crawl upserts them back in stock."""
+        result = self.books.update_many(
+            {"source": source, "instock": True}, {"$set": {"instock": False}}
+        )
+        logger.warning(
+            f"mark_source_unavailable: {result.modified_count} {source} books marked out of stock"
+        )
+        return result.modified_count
+
     def upload_books(self, source: str, books: list[dict], full_crawl: bool = False) -> int:
         """
         Upsert freshly-scraped books into the catalog, keyed on (source, url).

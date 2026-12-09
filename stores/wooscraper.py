@@ -30,6 +30,8 @@ class WooScraper:
 
     def extract_book_info(self, product: dict) -> dict | None:
         """https://woocommerce.github.io/woocommerce-rest-api-docs/?shell#retrieve-a-product"""
+        if not product.get("price"):
+            return None  # unpriced / variable product without a base price
         book_info = {
             "source": self.name,
             "url": product["permalink"],

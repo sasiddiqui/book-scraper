@@ -7,8 +7,10 @@ import requests
 from scraper import ScraperError, AbstractBookScraper
 import time
 from book import Book
+from pydantic import ValidationError
 import logging
 from datetime import datetime
+from stores.currency import TO_USD
 
 logger = logging.getLogger("scraper")
 
@@ -16,7 +18,7 @@ logger = logging.getLogger("scraper")
 class JquBookstore(AbstractBookScraper):
     def __init__(self):
         super().__init__(
-            "https://jqubookstore.com/", "JQU Bookstore", convert_rate=0.73
+            "https://jqubookstore.com/", "JQU Bookstore", convert_rate=TO_USD["CAD"]
         )
         self.strainer = SoupStrainer("meta")
         self.batch_size = 10
@@ -147,7 +149,9 @@ class JquBookstore(AbstractBookScraper):
 
                     book_info = self.extract_book_info(soup, url)
                     if book_info is not None:
-                        book_info = Book(**book_info)
-                        self.add_book(book_info)
+                        try:
+                            self.add_book(Book(**book_info))
+                        except ValidationError as error:
+                            self.logger.warning(f"Could not validate {url}: {error}")
 
         return self.all_books

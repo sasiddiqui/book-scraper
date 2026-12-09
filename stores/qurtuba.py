@@ -1,11 +1,12 @@
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from scraper import AbstractBookScraper
+from stores.currency import TO_USD
 
 
 class Qurtuba(AbstractBookScraper):
     def __init__(self):
-        super().__init__("https://qurtubabooks.com/", "Qurtuba", convert_rate=1.3)
+        super().__init__("https://qurtubabooks.com/", "Qurtuba", convert_rate=TO_USD["GBP"])
 
     def ignore_url(self, url) -> bool:
         ig = [

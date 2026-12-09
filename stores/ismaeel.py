@@ -1,13 +1,14 @@
 import logging
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
-from scraper import AbstractBookScraper
+from scraper import img_src, AbstractBookScraper
+from stores.currency import TO_USD
 
 
 class IsmaeelScraper(AbstractBookScraper):
     def __init__(self):
         super().__init__(
-            "https://ismaeelbooks.co.uk/", "Ismaeel Books", convert_rate=1.3
+            "https://ismaeelbooks.co.uk/", "Ismaeel Books", convert_rate=TO_USD["GBP"]
         )
 
     def ignore_url(self, url: str) -> bool:
@@ -52,7 +53,7 @@ class IsmaeelScraper(AbstractBookScraper):
             )
 
         try:
-            book_info["image"] = soup.find("img", class_="wp-post-image")["src"]
+            book_info["image"] = img_src(soup.find("img", class_="wp-post-image"))
             book_info["instock"] = (
                 "in stock"
                 in soup.find("meta", attrs={"name": "twitter:data2"})["content"]

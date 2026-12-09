@@ -5,12 +5,16 @@ import requests
 from scraper import AbstractBookScraper
 import logging
 from book import Book
+from pydantic import ValidationError
 import json
+from stores.sitemapldscraper import find_product_ld
 
 logger = logging.getLogger("scraper")
 
 # Approximate TRY → USD (same order of magnitude as other Turkish store scrapers).
-TRY_TO_USD = 0.027
+from stores.currency import TO_USD
+
+TRY_TO_USD = TO_USD["TRY"]  # shared rate table, stores/currency.py
 
 
 class Irsad(AbstractBookScraper):
@@ -30,18 +34,10 @@ class Irsad(AbstractBookScraper):
         book_info["url"] = url
         book_info["source"] = self.name
 
-        soup = BeautifulSoup(html, "lxml")
-
-        # Find the JSON-LD Product schema — most reliable source of product data
-        product_data = None
-        for script in soup.find_all("script", type="application/ld+json"):
-            try:
-                data = json.loads(script.string)
-                if data.get("@type") == "Product":
-                    product_data = data
-                    break
-            except (json.JSONDecodeError, AttributeError):
-                continue
+        # JSON-LD Product: the most reliable source; it may sit inside an @graph.
+        page = html.decode("utf-8", "replace") if isinstance(html, (bytes, bytearray)) else str(html)
+        product_data = find_product_ld(page)
+        soup = BeautifulSoup(page, "lxml")
 
         if product_data is None:
             self.logger.warning(
@@ -57,8 +53,9 @@ class Irsad(AbstractBookScraper):
             offers = offers[0] if offers else {}
         raw_price = offers.get("price")
         currency = (offers.get("priceCurrency") or "").strip().upper()
-        if raw_price is None:
-            book_info["price"] = None
+        if raw_price in (None, ""):
+            self.logger.warning(f"No price for {url}. Skipping...")
+            return None
         else:
             price = float(raw_price)
             if currency == "USD":
@@ -71,11 +68,13 @@ class Irsad(AbstractBookScraper):
                 book_info["price"] = round(price * TRY_TO_USD, 2)
 
         # Image — JSON-LD gives a list
-        images = product_data.get("image", [])
-        if isinstance(images, list) and images:
-            book_info["image"] = images[0]
-        elif isinstance(images, str):
-            book_info["image"] = images
+        image = product_data.get("image")
+        if isinstance(image, list):
+            image = image[0] if image else None
+        if isinstance(image, dict):  # ImageObject
+            image = image.get("url") or image.get("contentUrl")
+        if isinstance(image, str) and image:
+            book_info["image"] = image
 
         # Stock — skip out-of-stock items
         availability = offers.get("availability", "")
@@ -155,8 +154,10 @@ class Irsad(AbstractBookScraper):
                         html = content.decode("utf-8", errors="replace")
                         book_info = self.extract_book_info(html, url)
                         if book_info is not None:
-                            book_info = Book(**book_info)
-                            self.add_book(book_info)
+                            try:
+                                self.add_book(Book(**book_info))
+                            except ValidationError as error:
+                                self.logger.warning(f"Could not validate {url}: {error}")
 
                 remaining = len(product_urls)
                 if remaining % 100 == 0:

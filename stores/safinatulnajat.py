@@ -3,6 +3,7 @@ import re
 from bs4 import BeautifulSoup
 
 from stores.woostorescraper import WooStoreScraper
+from stores.currency import TO_USD
 
 LIBRARY_CATEGORY_ID = 8516
 
@@ -13,7 +14,7 @@ class SafinatUlNajat(WooStoreScraper):
             "Safinat Ul-Najat",
             "https://safinatulnajat.com",
             category_ids=[LIBRARY_CATEGORY_ID],
-            convert_rate=1.33,
+            convert_rate=TO_USD["GBP"],
         )
 
     def _attribute_terms(self, product: dict, taxonomy: str) -> str | None:

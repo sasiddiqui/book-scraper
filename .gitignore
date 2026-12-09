@@ -55,3 +55,6 @@ htmlcov/
 # Database
 *.sqlite3
 *.sqlite3*
+# data-quality runs (qa/run.py)
+qa/out*/
+qa/report*/

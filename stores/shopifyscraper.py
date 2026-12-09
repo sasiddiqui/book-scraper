@@ -1,5 +1,6 @@
 import requests
 from scraper import ScraperError
+from stores.currency import to_usd
 
 
 class ShopifyScraper:
@@ -42,13 +43,23 @@ class ShopifyScraper:
         author = product.get("author")
         publisher = product.get("publisher")
 
+        # Cheapest variant, converted from the shop's currency (Kunuz is GBP).
+        min_price = product["priceRange"]["minVariantPrice"]
+        try:
+            amount = float(min_price["amount"])
+        except (TypeError, ValueError):
+            return None
+        price = to_usd(amount, min_price.get("currencyCode"))
+        if not price or not product.get("onlineStoreUrl"):
+            return None  # unpriced, unknown currency, or not on the online store
+
         book_info = {
             "source": self.name,
             "url": product["onlineStoreUrl"],
             "title": product["title"],
             "author": author["value"] if author else None,
             "publisher": publisher["value"] if publisher else None,
-            "price": product["priceRange"]["maxVariantPrice"]["amount"],
+            "price": price,
             "image": featured_image["url"] if featured_image else None,
             "instock": product["availableForSale"],
             "description": product["description"],
@@ -70,7 +81,7 @@ class ShopifyScraper:
                         node {
                             id
                             title
-                            priceRange { maxVariantPrice { amount } }
+                            priceRange { minVariantPrice { amount currencyCode } }
                             availableForSale
                             description
                             featuredImage { url }
@@ -95,8 +106,12 @@ class ShopifyScraper:
             ).json()
 
             products.extend(
-                self.extract_book_info(product)
-                for product in response["data"]["products"]["edges"]
+                book
+                for book in (
+                    self.extract_book_info(product)
+                    for product in response["data"]["products"]["edges"]
+                )
+                if book is not None
             )
 
             page_info = response["data"]["products"]["pageInfo"]

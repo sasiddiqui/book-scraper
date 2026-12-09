@@ -93,7 +93,12 @@ class AlBalagh(AbstractBookScraper):
             return None
 
         try:
-            book_info["image"] = soup.find("img")["src"]
+            # Only the product's own image block; with no product image the
+            # first <img> on the page is the Pinterest "Pin it" button.
+            box = soup.find("div", class_="ty-product-img")
+            img = box.find("img") if box else None
+            if img and img.get("src"):
+                book_info["image"] = img["src"]
         except Exception as e:
             self.logger.error(f"Could not find image for {url}")
 

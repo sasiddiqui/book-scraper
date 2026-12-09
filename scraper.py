@@ -1,6 +1,7 @@
 from pydantic import ValidationError
 from abc import ABC, abstractmethod
 
+import re
 import requests
 from book import Book
 import json
@@ -15,6 +16,76 @@ import pickle
 
 class ScraperError(Exception):
     pass
+
+
+def img_src(img) -> str | None:
+    """Real image URL of an <img>: lazy-load themes put a data: SVG placeholder
+    in src and the real URL in data-src / data-lazy-src / data-large_image."""
+    if img is None:
+        return None
+    for attr in ("data-large_image", "data-src", "data-lazy-src", "src"):
+        value = (img.get(attr) or "").strip()
+        if value and not value.startswith("data:"):
+            return value
+    return None
+
+
+class StorefrontClosedError(ScraperError):
+    """The store's site is in maintenance or password mode, or redirects off-domain.
+    Bot-check pages are not closed: the block is on us, not the store."""
+
+
+# <title> of a storefront that is closed rather than selling: a WordPress
+# maintenance plugin, a "coming soon" page, a Shopify password page.
+# Bot-check interstitials ("Verifying your connection", "Just a moment") are NOT
+# here: they block this scraper's IP, not the shop, so they must not hide books.
+CLOSED_STOREFRONT_RE = re.compile(
+    r"maint\w*n[ae]nce|coming soon|under construction|opening soon|"
+    r"enter (?:store )?using password",
+    re.IGNORECASE,
+)
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def closed_storefront_reason(page_html: str) -> str | None:
+    """The page's title when it is a maintenance or password page."""
+    match = _TITLE_RE.search(page_html or "")
+    if not match:
+        return None
+    title = " ".join(match.group(1).split())
+    return title if CLOSED_STOREFRONT_RE.search(title) else None
+
+
+def _host(url: str) -> str:
+    host = urlparse(url).netloc.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def storefront_closed_reason(response: "requests.Response", base_url: str) -> str | None:
+    """Why a fetched home page is not a working shop, or None."""
+    if response.history and _host(response.url) != _host(base_url):
+        # e.g. an expired domain forwarding to a domain marketplace
+        return f"home page redirects to {_host(response.url)}"
+    if response.status_code == 200:
+        return closed_storefront_reason(response.text)
+    return None
+
+
+def check_storefront_open(base_url: str, name: str, headers: dict | None = None) -> None:
+    """Raise StorefrontClosedError when the store's home page is not a working shop.
+
+    API-based scrapers keep getting products from a store in maintenance mode,
+    which would publish links to a page that sells nothing.
+    """
+    try:
+        response = requests.get(base_url, headers=headers, timeout=30)
+    except requests.RequestException as error:
+        raise ScraperError(f"{name} scraper - could not open {base_url}: {error}")
+    reason = storefront_closed_reason(response, base_url)
+    if reason:
+        raise StorefrontClosedError(
+            f"{name} scraper - storefront is closed or gated ({reason!r}); skipping"
+        )
 
 
 class TestError(Exception):
@@ -263,6 +334,11 @@ class AbstractBookScraper(ABC):
 
     def test_base_url(self):
         response = requests.get(self.base_url, headers=self.headers, timeout=10)
+        reason = storefront_closed_reason(response, self.base_url)
+        if reason:
+            raise StorefrontClosedError(
+                f"{self.name} scraper - storefront is closed or gated ({reason!r}); skipping"
+            )
         if response.status_code == 200:
             return True
         else:
@@ -335,7 +411,7 @@ class AbstractBookScraper(ABC):
                                 if book_info is not None:
                                     try:
                                         book_info = Book(**book_info)
-                                        book_info.price *= self.convert_rate
+                                        book_info.price = round(book_info.price * self.convert_rate, 2)
 
                                     except ValidationError as e:
                                         logger.warning(

@@ -8,7 +8,8 @@ from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
 from book import Book
-from scraper import AbstractBookScraper
+from scraper import img_src, AbstractBookScraper
+from stores.currency import TO_USD
 
 SITEMAP_INDEX = "https://www.zakariyyabooks.com/sitemap_index.xml"
 
@@ -16,7 +17,7 @@ SITEMAP_INDEX = "https://www.zakariyyabooks.com/sitemap_index.xml"
 class ZakariyyaBooksScraper(AbstractBookScraper):
     def __init__(self):
         super().__init__(
-            "https://www.zakariyyabooks.com", "Zakariyya Books", convert_rate=1.32
+            "https://www.zakariyyabooks.com", "Zakariyya Books", convert_rate=TO_USD["GBP"]
         )
         self.batch_size = 4
 
@@ -135,10 +136,8 @@ class ZakariyyaBooksScraper(AbstractBookScraper):
             return book_info
 
         try:
-            if (img := soup.find("img", class_="wp-post-image")) and img.has_attr(
-                "src"
-            ):
-                book_info["image"] = img["src"]
+            if image := img_src(soup.find("img", class_="wp-post-image")):
+                book_info["image"] = image
 
             book_info["instock"] = soup.find("p", class_="stock out-of-stock") is None
 

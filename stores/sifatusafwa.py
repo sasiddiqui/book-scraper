@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from book import Book
 from scraper import AbstractBookScraper, ScraperError
+from stores.currency import TO_USD
 
 SITEMAP_URL = "https://www.sifatusafwa.com/1_en_0_sitemap.xml"
 # PrestaShop product pages: /en/{category}/{slug}.html
@@ -21,7 +22,7 @@ NON_PRODUCT_PREFIXES = ("manufacturer", "supplier", "content")
 class SifatuSafwa(AbstractBookScraper):
     def __init__(self):
         super().__init__(
-            "https://www.sifatusafwa.com", "Sifatu Safwa", convert_rate=1.2
+            "https://www.sifatusafwa.com", "Sifatu Safwa", convert_rate=TO_USD["EUR"]
         )
         self.batch_size = 5
         self.batch_delay = 0.2

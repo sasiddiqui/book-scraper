@@ -3,10 +3,11 @@ from pydantic import ValidationError
 
 from book import Book
 from scraper import AbstractBookScraper, ScraperError
+from stores.currency import TO_USD
 
 CATALOGUE_URL = "https://assubkibooks.co.uk/catalogue.json"
 # Frontend treats stored prices as USD and converts GBP at 0.75.
-GBP_TO_USD = 1.33
+GBP_TO_USD = TO_USD["GBP"]
 
 
 class AsSubkiBooks(AbstractBookScraper):

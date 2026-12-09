@@ -6,7 +6,9 @@ from scraper import AbstractBookScraper
 from book import Book
 
 # TRY → USD conversion rate (approximate)
-TRY_TO_USD = 0.027
+from stores.currency import TO_USD
+
+TRY_TO_USD = TO_USD["TRY"]  # shared rate table, stores/currency.py
 
 
 def _parse_try_price(text: str) -> float | None:

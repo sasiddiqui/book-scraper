@@ -21,7 +21,9 @@ logger = logging.getLogger("scraper")
 
 # rough TRY -> USD conversion. Most products are priced in TRY; some sellers
 # list directly in USD (the schema.org priceCurrency reflects this per-product).
-TRY_TO_USD = 0.026
+from stores.currency import TO_USD
+
+TRY_TO_USD = TO_USD["TRY"]  # shared rate table, stores/currency.py
 PRODUCT_PRIORITY_THRESHOLD = 0.95
 
 

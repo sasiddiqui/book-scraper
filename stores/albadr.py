@@ -1,11 +1,12 @@
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from scraper import AbstractBookScraper
+from stores.currency import TO_USD
 
 
 class AlBadrBooksScraper(AbstractBookScraper):
     def __init__(self):
-        super().__init__("https://albadr.co.uk/", "Al-Badr", convert_rate=1.3)
+        super().__init__("https://albadr.co.uk/", "Al-Badr", convert_rate=TO_USD["GBP"])
         self.batch_size = 5
 
     def ignore_url(self, url) -> bool:
@@ -23,16 +24,24 @@ class AlBadrBooksScraper(AbstractBookScraper):
         book_info["source"] = self.name
 
         try:
-            book_info["title"] = (
-                soup.find("h1", class_="product_title entry-title").text.strip()
-                + " | "
-                + soup.find(
-                    "div", class_="woocommerce-product-details__short-description"
-                ).text.strip()
-            )
+            english = soup.find("h1", class_="product_title entry-title").get_text(" ", strip=True)
+            short = soup.find("div", class_="woocommerce-product-details__short-description")
         except AttributeError:
             self.logger.warning(f"Could not find title for {url}")
             return None
+
+        # The short description holds the Arabic title on its first line, then
+        # optional series / "تحقيق:" (editor) lines, and the publisher last.
+        lines = []
+        if short is not None:
+            lines = [
+                " ".join(line.split())
+                for line in short.get_text("\n").split("\n")
+                if line.strip()
+            ]
+        book_info["title"] = f"{english} | {lines[0]}" if lines else english
+        if len(lines) > 1 and not lines[-1].startswith("تحقيق"):
+            book_info["publisher"] = lines[-1]
 
         try:
             price = soup.find("p", class_="price").text.strip()
