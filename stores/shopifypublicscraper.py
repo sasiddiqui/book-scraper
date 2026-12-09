@@ -84,7 +84,8 @@ class ShopifyPublicScraper(AbstractBookScraper):
             if response.status_code not in (429, 430, 503):
                 break
             retry_after = response.headers.get("Retry-After")
-            wait = int(retry_after) if retry_after and retry_after.isdigit() else delay
+            # Cap the server's hint so one store can't stall the whole run.
+            wait = min(int(retry_after), 120) if retry_after and retry_after.isdigit() else delay
             self.logger.warning(
                 "%s: HTTP %s on %s, retrying in %ss",
                 self.name,

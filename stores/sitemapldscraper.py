@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
 from book import Book
-from scraper import AbstractBookScraper, ScraperError
+from scraper import AbstractBookScraper, ScraperError, _host
 from stores.currency import to_usd
 
 LD_RE = re.compile(
@@ -269,6 +269,11 @@ class SitemapLdScraper(AbstractBookScraper):
             return None
         return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
 
+    def _on_site(self, url: str) -> bool:
+        """Only follow http(s) links on the store's own host: a sitemap can
+        list anything, and product URLs become links on the site."""
+        return url.startswith(("http://", "https://")) and _host(url) == _host(self.base_url)
+
     def _collect_product_urls(self, last_crawl_success: datetime | None) -> list[str]:
         if last_crawl_success is not None and last_crawl_success.tzinfo:
             last_crawl_success = last_crawl_success.replace(tzinfo=None)
@@ -290,6 +295,8 @@ class SitemapLdScraper(AbstractBookScraper):
                     child = html_lib.unescape(child)
                     if self.sitemap_filter_re and not self.sitemap_filter_re.search(child):
                         continue
+                    if not self._on_site(child):
+                        continue
                     pending.append(child)
                 continue
 
@@ -297,7 +304,7 @@ class SitemapLdScraper(AbstractBookScraper):
             for block in blocks:
                 loc_match = LOC_RE.search(block) if "<loc" in block.lower() else None
                 loc = html_lib.unescape(loc_match.group(1) if loc_match else block).strip()
-                if not self.is_product_url(loc):
+                if not self._on_site(loc) or not self.is_product_url(loc):
                     continue
                 if last_crawl_success is not None:
                     lastmod_match = LASTMOD_RE.search(block)

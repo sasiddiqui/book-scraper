@@ -16,9 +16,12 @@ def _clean(value: Optional[str], strip_tags: bool = False) -> Optional[str]:
     """Unescape HTML entities, optionally drop tags, collapse whitespace."""
     if value is None:
         return None
+    # Unescape before stripping so double-encoded markup (&lt;p&gt;) goes too,
+    # then strip again: the second unescape can turn &lt;script&gt; into a tag.
     text = html.unescape(str(value))
     if strip_tags and "<" in text:
         text = html.unescape(_TAG_RE.sub(" ", text))
+        text = _TAG_RE.sub(" ", text).replace("<", " ").replace(">", " ")
     text = " ".join(text.split())
     return text or None
 

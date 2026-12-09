@@ -153,3 +153,23 @@ def test_books_about_those_things_kept(title):
     from book import is_non_book_title
 
     assert not is_non_book_title(title)
+
+
+def test_description_double_encoded_script_is_stripped():
+    from book import _clean
+
+    out = _clean("<p>Good book &amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;</p>", strip_tags=True)
+    assert "<" not in out and ">" not in out
+    assert out.startswith("Good book")
+
+
+def test_sitemap_only_follows_own_host():
+    from stores.sitemapldscraper import SitemapLdScraper
+
+    s = SitemapLdScraper.__new__(SitemapLdScraper)
+    s.base_url = "https://rushd.sa/"
+    assert s._on_site("https://rushd.sa/p/1")
+    assert s._on_site("https://www.rushd.sa/p/1")
+    assert not s._on_site("https://evil.example/p/1")
+    assert not s._on_site("javascript:alert(1)")
+    assert not s._on_site("http://169.254.169.254/latest/")
